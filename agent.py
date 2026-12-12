@@ -9,13 +9,16 @@ By default the agent starts tools.py itself. To use a server that is already run
     set MCP_URL=http://localhost:8765/mcp
 """
 
+import argparse
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 from mcp import Client, MCPError, StdioServerParameters
 
 import llm
+from incident_report import write_report
 from shop_data import FAULT_TYPES, INCIDENTS, SERVICES  # only used for the demo incidents and the answer format
 
 MAX_STEPS = 8  # stop after this many rounds, so it can never run forever
@@ -107,12 +110,19 @@ async def investigate(alert, incident_name):
     return None  # ran out of steps
 
 
-if __name__ == "__main__":
-    arg = sys.argv[1] if len(sys.argv) > 1 else "db_slow_queries"
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Investigate a synthetic incident or alert.")
+    parser.add_argument("incident", nargs="?", default="db_slow_queries")
+    parser.add_argument("--report", type=Path, metavar="PATH.zip",
+                        help="Save a ZIP containing the diagnosis after a completed run.")
+    args = parser.parse_args(argv)
+    if args.report is not None and args.report.suffix.lower() != ".zip":
+        parser.error("--report must end in .zip")
+
+    arg = args.incident
     known = arg in INCIDENTS
     alert = INCIDENTS[arg]["alert"] if known else arg
     print(alert, "\n")
-
     answer = asyncio.run(investigate(alert, arg if known else "db_slow_queries"))
 
     print("\nDiagnosis:", answer or "none (ran out of steps)")
@@ -120,3 +130,20 @@ if __name__ == "__main__":
         truth = INCIDENTS[arg]["answer"]
         print("Truth:    ", truth, "/", arg)
         print("Correct!" if answer["root_cause_service"] == truth else "Wrong service.")
+
+    if args.report is None:
+        return 0
+    if not answer:
+        print("No diagnosis submitted; no report was created.", file=sys.stderr)
+        return 1
+    try:
+        write_report(args.report, alert, answer, scenario=arg if known else None)
+    except (OSError, ValueError) as error:
+        print(f"Could not save incident report: {error}", file=sys.stderr)
+        return 1
+    print(f"Incident report saved: {args.report.resolve()}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
